@@ -1,1021 +1,248 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Gorilla XR Escape — Hand-Tracking VR MVP</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Three.js r128 cho đồ họa 3D hiệu năng cao -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <!-- MediaPipe Hands nhận diện bàn tay thời gian thực -->
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
-
-    * {
-      box-sizing: border-box;
-      user-select: none;
-      -webkit-user-select: none;
-      touch-action: none;
-    }
-
-    body, html {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background-color: #05070a;
-      font-family: 'Space Grotesk', sans-serif;
-      color: #f8fafc;
-    }
-
-    #game-canvas {
-      display: block;
-      width: 100vw;
-      height: 100vh;
-    }
-
-    /* Đường chia đôi màn hình VR */
-    #vr-divider {
-      position: fixed;
-      top: 0;
-      left: 50%;
-      width: 2px;
-      height: 100vh;
-      background: rgba(255, 255, 255, 0.15);
-      transform: translateX(-50%);
-      pointer-events: none;
-      z-index: 15;
-      display: none;
-    }
-
-    /* Hiệu ứng viền đỏ cảnh báo khi quái vật tới gần */
-    #danger-vignette {
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 12;
-      box-shadow: inset 0 0 0px rgba(239, 68, 68, 0);
-      transition: box-shadow 0.15s ease-out;
-    }
-
-    /* Khung debug nhỏ hiển thị camera sau & xương bàn tay */
-    .pip-preview {
-      position: fixed;
-      bottom: 12px;
-      width: 120px;
-      height: 90px;
-      border-radius: 10px;
-      overflow: hidden;
-      border: 1.5px solid rgba(56, 189, 248, 0.5);
-      background: #000;
-      z-index: 20;
-      pointer-events: none;
-      opacity: 0.85;
-    }
-
-    #pip-left { left: calc(25% - 60px); }
-    #pip-right { left: calc(75% - 60px); }
-
-    /* Thanh trượt tùy chỉnh */
-    input[type="range"] {
-      accent-color: #38bdf8;
-    }
-  </style>
+<meta charset="utf-8">
+<title>Grab Chase VR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<style>
+  :root { --bg:#0a0f1a; --fg:#e8f0ff; --hot:#ff4d3d; --ok:#5dffb0; }
+  * { box-sizing:border-box; margin:0; }
+  html,body { height:100%; background:var(--bg); color:var(--fg); overflow:hidden; font-family:system-ui,sans-serif; touch-action:none; user-select:none; -webkit-user-select:none; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #hud { position:fixed; inset:0; display:none; pointer-events:none; }
+  #hud .eye { position:absolute; top:0; width:50%; height:100%; text-align:center; padding-top:6%; font-weight:700; text-shadow:0 0 6px #000; }
+  #hud .eye:first-child { left:0 } #hud .eye:last-child { right:0 }
+  .t { font-size:clamp(14px,4vh,26px); } .s { font-size:clamp(12px,3.4vh,20px); margin-top:4px; }
+  .s.on { color:var(--ok); } .s.msg { color:var(--hot); }
+  #divider { position:fixed; left:50%; top:0; bottom:0; width:2px; background:#000; display:none; }
+  #start { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:24px; text-align:center; background:radial-gradient(ellipse at 50% 120%, #3a0f12, var(--bg) 60%); z-index:5; }
+  #start h1 { font-size:clamp(30px,8vw,56px); letter-spacing:-.02em; }
+  #start p { max-width:34ch; line-height:1.5; opacity:.8; }
+  #go { font:700 18px system-ui; padding:16px 36px; border:0; border-radius:999px; background:var(--hot); color:#fff; }
+  #go:disabled { opacity:.5; }
+  #status { min-height:1.4em; font-size:14px; color:var(--ok); }
+</style>
 </head>
 <body>
+<div id="start">
+  <h1>Grab Chase</h1>
+  <p>Nắm tay lại trước camera sau rồi kéo để di chuyển. Kéo xuống để tiến tới, kéo sang phải để đi sang trái. Đừng để quái vật bắt được.</p>
+  <button id="go">Bắt đầu</button>
+  <div id="status"></div>
+  <p style="font-size:13px">Bấm xong, xoay điện thoại ngang rồi lắp vào kính VR.</p>
+</div>
+<div id="hud"><div class="eye"><div class="t"></div><div class="s"></div></div><div class="eye"><div class="t"></div><div class="s"></div></div></div>
+<div id="divider"></div>
 
-  <!-- Video ẩn lấy luồng từ Camera sau -->
-  <video id="rear-camera" playsinline autoplay muted style="display:none;"></video>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 
-  <!-- Canvas chính render 3D chia đôi mắt Trái/Phải -->
-  <canvas id="game-canvas"></canvas>
+/* ---------- Cấu hình dễ chỉnh ---------- */
+const CFG = {
+  pixelRatio: 0.6,     // thấp = mượt hơn
+  ipd: 0.064,          // khoảng cách 2 mắt (m)
+  handGain: 32,        // độ nhạy kéo (m trên mỗi 1.0 dịch chuyển tay trong khung hình)
+  maxSpeed: 9,         // tốc độ tối đa của người chơi (m/s)
+  monsterStart: 3.5, monsterMax: 7.5, monsterRamp: 70, // giây để đạt tốc độ tối đa
+  arena: 70, catchDist: 1.3,
+  detectFps: 30
+};
 
-  <!-- Vạch chia đôi VR -->
-  <div id="vr-divider"></div>
+const $ = s => document.querySelector(s);
+const hudEls = [...document.querySelectorAll('#hud .eye')];
+function hud(title, status, cls=''){
+  hudEls.forEach(e => { e.children[0].textContent = title; const s=e.children[1]; s.textContent = status; s.className = 's '+cls; });
+}
 
-  <!-- Hiệu ứng cảnh báo nguy hiểm -->
-  <div id="danger-vignette"></div>
+/* ---------- Three.js ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'high-performance' });
+renderer.setPixelRatio(CFG.pixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
 
-  <!-- Khung xem trước Camera & Skeleton bàn tay (có thể bật/tắt) -->
-  <canvas id="pip-left" class="pip-preview hidden" width="160" height="120"></canvas>
-  <canvas id="pip-right" class="pip-preview hidden" width="160" height="120"></canvas>
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f1a);
+scene.fog = new THREE.FogExp2(0x0a0f1a, 0.035);
+const cam = new THREE.PerspectiveCamera(75, 1, 0.1, 150);
 
-  <!-- HUD thông số song song cho cả 2 mắt khi chơi -->
-  <div id="vr-hud" class="fixed inset-0 pointer-events-none z-10 hidden">
-    <!-- Mắt Trái HUD -->
-    <div id="hud-left" class="absolute top-3 left-0 w-1/2 flex flex-col items-center">
-      <div class="bg-slate-950/60 backdrop-blur-sm border border-white/10 px-3 py-1 rounded-full text-xs flex items-center gap-3">
-        <span class="text-sky-400 font-bold">TIME: <span class="hud-time">0.0</span>s</span>
-        <span class="text-rose-400 font-bold">MONSTER: <span class="hud-dist">--</span>m</span>
-        <span class="hud-hand-badge px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300">NO HAND</span>
-      </div>
-    </div>
-    <!-- Mắt Phải HUD -->
-    <div id="hud-right" class="absolute top-3 left-1/2 w-1/2 flex flex-col items-center">
-      <div class="bg-slate-950/60 backdrop-blur-sm border border-white/10 px-3 py-1 rounded-full text-xs flex items-center gap-3">
-        <span class="text-sky-400 font-bold">TIME: <span class="hud-time">0.0</span>s</span>
-        <span class="text-rose-400 font-bold">MONSTER: <span class="hud-dist">--</span>m</span>
-        <span class="hud-hand-badge px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300">NO HAND</span>
-      </div>
-    </div>
+scene.add(new THREE.HemisphereLight(0x8fb0ff, 0x1a1020, 0.9));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400,400), new THREE.MeshLambertMaterial({ color:0x121a2a }));
+ground.rotation.x = -Math.PI/2; scene.add(ground);
+const grid = new THREE.GridHelper(400, 100, 0x2f6bff, 0x1c2c4d); grid.position.y = 0.01; scene.add(grid);
 
-    <!-- Nút mở cài đặt nhanh ở góc trên cùng bên phải -->
-    <button id="btn-toggle-settings" class="pointer-events-auto fixed top-2 right-2 z-30 bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-xs px-2.5 py-1.5 rounded-lg text-slate-200">
-      ⚙️ VR
-    </button>
-  </div>
+// Cột đá ngẫu nhiên để có cảm giác chuyển động
+const pillarMat = new THREE.MeshLambertMaterial({ color:0x3b4a6b });
+for (let i=0;i<90;i++){
+  const h = 2 + Math.random()*8, w = 0.8 + Math.random()*1.6;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,w), pillarMat);
+  const a = Math.random()*Math.PI*2, r = 8 + Math.random()*CFG.arena;
+  m.position.set(Math.cos(a)*r, h/2, Math.sin(a)*r);
+  scene.add(m);
+}
 
-  <!-- Bảng tinh chỉnh nhanh IPD & Camera Debug trong lúc đeo kính -->
-  <div id="quick-settings" class="fixed top-11 right-2 z-30 bg-slate-900/95 border border-white/15 p-3.5 rounded-2xl w-64 shadow-2xl hidden">
-    <div class="flex justify-between items-center mb-2">
-      <span class="text-xs font-bold text-sky-400 uppercase tracking-wider">Cấu hình VR</span>
-      <button id="btn-close-settings" class="text-slate-400 hover:text-white text-xs">✕</button>
-    </div>
-    <div class="space-y-3 text-xs">
-      <div>
-        <div class="flex justify-between mb-1">
-          <span class="text-slate-300">Khoảng cách 2 mắt (IPD)</span>
-          <span id="ipd-val" class="text-sky-400 font-mono">0.064</span>
-        </div>
-        <input id="ipd-slider" type="range" min="0.02" max="0.12" step="0.004" value="0.064" class="w-full" />
-      </div>
-      <div>
-        <div class="flex justify-between mb-1">
-          <span class="text-slate-300">Lực kéo tay (Sensitivity)</span>
-          <span id="sens-val" class="text-sky-400 font-mono">1.4x</span>
-        </div>
-        <input id="sens-slider" type="range" min="0.6" max="2.8" step="0.1" value="1.4" class="w-full" />
-      </div>
-      <div class="flex items-center justify-between pt-1">
-        <span class="text-slate-300">Hiện khung Camera tay</span>
-        <input id="toggle-pip" type="checkbox" checked class="w-4 h-4 accent-sky-400" />
-      </div>
-      <div class="flex items-center justify-between">
-        <span class="text-slate-300">Chế độ chia đôi VR</span>
-        <input id="toggle-stereo" type="checkbox" checked class="w-4 h-4 accent-sky-400" />
-      </div>
-    </div>
-  </div>
+// Quái vật
+const monster = new THREE.Group();
+const red = new THREE.MeshLambertMaterial({ color:0xb3121a, emissive:0x330000 });
+const body = new THREE.Mesh(new THREE.SphereGeometry(0.9, 10, 8), red); body.scale.y = 1.5; body.position.y = 1.4;
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), red); head.position.y = 2.8;
+const eyeMat = new THREE.MeshBasicMaterial({ color:0xffee55 });
+[-0.2,0.2].forEach(x => { const e = new THREE.Mesh(new THREE.SphereGeometry(0.1,6,6), eyeMat); e.position.set(x,2.85,0.45); monster.add(e); });
+const armGeo = new THREE.CylinderGeometry(0.12,0.12,1.8,6);
+const arms = [-1,1].map(s => { const a = new THREE.Mesh(armGeo, red); a.position.set(s*1.0,1.6,0.3); a.rotation.z = s*0.4; monster.add(a); return a; });
+monster.add(body, head);
+const glow = new THREE.PointLight(0xff2a1a, 1.2, 14); glow.position.y = 2; monster.add(glow);
+scene.add(monster);
 
-  <!-- Màn hình bắt đầu / Lobby -->
-  <div id="start-overlay" class="fixed inset-0 z-40 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-    <div class="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-5">
-      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-semibold">
-        <span>🦍 XR HAND LOCOMOTION</span>
-        <span>•</span>
-        <span>60 FPS LITE</span>
-      </div>
+/* ---------- Trạng thái ---------- */
+const player = new THREE.Vector3(0, 1.6, 0);
+const vel = new THREE.Vector3();
+const handVel = { x:0, z:0 };
+let t0 = 0, alive = false, started = false, lastHandSeen = 0;
 
-      <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-        GORILLA XR ESCAPE
-      </h1>
+function reset(){
+  player.set(0,1.6,0); vel.set(0,0,0); handVel.x = handVel.z = 0;
+  monster.position.set(0,0,28);
+  t0 = performance.now(); alive = true;
+}
 
-      <p class="text-slate-400 text-xs sm:text-sm leading-relaxed">
-        Đưa bàn tay ra trước <span class="text-slate-200 font-semibold">Camera sau</span>. 
-        <span class="text-amber-400 font-semibold">Nắm tay lại (Fist)</span> để bám vào không khí và kéo để di chuyển như Gorilla Tag, chạy trốn khỏi quái vật!
-      </p>
+/* ---------- Hướng nhìn: gyro (fallback: kéo chuột/ngón tay) ---------- */
+const q = new THREE.Quaternion(), e = new THREE.Euler(), qFix = new THREE.Quaternion(-Math.sqrt(.5),0,0,Math.sqrt(.5)), qScr = new THREE.Quaternion();
+let gyro = null, alpha0 = null, hasGyro = false, yaw = 0, pitch = 0;
+addEventListener('deviceorientation', ev => {
+  if (ev.beta == null) return;
+  hasGyro = true; gyro = ev;
+  if (alpha0 === null) alpha0 = ev.alpha || 0;
+});
+let drag = null;
+addEventListener('pointerdown', ev => { drag = [ev.clientX, ev.clientY]; if (!alive && started) reset(); });
+addEventListener('pointerup', () => drag = null);
+addEventListener('pointermove', ev => {
+  if (!drag || hasGyro) return;
+  yaw -= (ev.clientX - drag[0]) * 0.005; pitch = Math.max(-1.3, Math.min(1.3, pitch - (ev.clientY - drag[1]) * 0.005));
+  drag = [ev.clientX, ev.clientY];
+});
+function updateLook(){
+  if (hasGyro && gyro){
+    const D = Math.PI/180, orient = (screen.orientation ? screen.orientation.angle : (window.orientation||0)) * D;
+    e.set((gyro.beta||0)*D, ((gyro.alpha||0)-alpha0)*D, -(gyro.gamma||0)*D, 'YXZ');
+    q.setFromEuler(e).multiply(qFix).multiply(qScr.setFromAxisAngle(new THREE.Vector3(0,0,1), -orient));
+  } else {
+    e.set(pitch, yaw, 0, 'YXZ'); q.setFromEuler(e);
+  }
+  cam.quaternion.copy(q);
+}
 
-      <!-- Hướng dẫn thao tác trực quan -->
-      <div class="grid grid-cols-2 gap-2.5 text-left bg-slate-950/70 p-3.5 rounded-2xl border border-slate-800/80 text-xs">
-        <div class="flex items-start gap-2">
-          <span class="text-base">✊⬇️</span>
-          <div>
-            <div class="font-bold text-slate-200">Nắm & Kéo xuống</div>
-            <div class="text-slate-400">Lao về phía trước</div>
-          </div>
-        </div>
-        <div class="flex items-start gap-2">
-          <span class="text-base">✊➡️</span>
-          <div>
-            <div class="font-bold text-slate-200">Nắm & Kéo sang phải</div>
-            <div class="text-slate-400">Đẩy người sang trái</div>
-          </div>
-        </div>
-        <div class="flex items-start gap-2">
-          <span class="text-base">🖐️</span>
-          <div>
-            <div class="font-bold text-slate-200">Mở bàn tay</div>
-            <div class="text-slate-400">Thả bám / Trượt theo quán tính</div>
-          </div>
-        </div>
-        <div class="flex items-start gap-2">
-          <span class="text-base">📱</span>
-          <div>
-            <div class="font-bold text-slate-200">Xoay đầu / Kéo</div>
-            <div class="text-slate-400">Nhìn 360° xung quanh</div>
-          </div>
-        </div>
-      </div>
+/* ---------- Nhận diện bàn tay ---------- */
+let landmarker = null, video = null, prev = null, grabbing = false, lastVideoT = -1, lastDetect = 0, prevT = 0;
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
 
-      <div id="status-msg" class="text-xs text-amber-300 hidden"></div>
+function isFist(lm, was){
+  // Đầu ngón gần cổ tay hơn khớp giữa => ngón đang co
+  const w = lm[0], pairs = [[8,6],[12,10],[16,14],[20,18]];
+  let curled = 0;
+  for (const [tip,pip] of pairs) if (dist(lm[tip], w) < dist(lm[pip], w) * (was ? 1.15 : 1.0)) curled++;
+  return curled >= 3;
+}
 
-      <div class="space-y-2.5 pt-1">
-        <button id="btn-start-vr" class="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-bold text-base shadow-lg shadow-sky-500/25 transition active:scale-95">
-          BẮT ĐẦU CHƠI VR (MỞ CAMERA)
-        </button>
-        <button id="btn-start-sim" class="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition">
-          Chạy thử không cần Camera (Dùng chuột / chạm màn hình)
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Màn hình Game Over (Hiển thị song song 2 mắt để không cần tháo kính VR) -->
-  <div id="gameover-overlay" class="fixed inset-0 z-40 bg-rose-950/85 backdrop-blur-sm hidden flex">
-    <!-- Mắt Trái Game Over -->
-    <div class="w-1/2 h-full flex flex-col items-center justify-center p-4 text-center border-r border-white/10">
-      <div class="text-3xl mb-2">👹</div>
-      <h2 class="text-xl font-bold text-rose-400 mb-1">BẠN ĐÃ BỊ BẮT!</h2>
-      <p class="text-xs text-slate-200 mb-4">Sống sót: <span class="final-time font-bold text-amber-400">0.0</span> giây</p>
-      <button class="btn-restart pointer-events-auto px-5 py-2.5 rounded-xl bg-white text-slate-950 font-bold text-xs shadow-lg active:scale-95">
-        CHƠI LẠI (HOẶC NẮM TAY 2 GIÂY)
-      </button>
-    </div>
-    <!-- Mắt Phải Game Over -->
-    <div class="w-1/2 h-full flex flex-col items-center justify-center p-4 text-center">
-      <div class="text-3xl mb-2">👹</div>
-      <h2 class="text-xl font-bold text-rose-400 mb-1">BẠN ĐÃ BỊ BẮT!</h2>
-      <p class="text-xs text-slate-200 mb-4">Sống sót: <span class="final-time font-bold text-amber-400">0.0</span> giây</p>
-      <button class="btn-restart pointer-events-auto px-5 py-2.5 rounded-xl bg-white text-slate-950 font-bold text-xs shadow-lg active:scale-95">
-        CHƠI LẠI (HOẶC NẮM TAY 2 GIÂY)
-      </button>
-    </div>
-  </div>
-
-  <script>
-    /**
-     * GORILLA XR ESCAPE - PROTOTYPE ENGINE
-     * Tối ưu hóa 60 FPS cho trình duyệt di động + kính VR Cardboard
-     */
-
-    // --- 1. TRẠNG THÁI HỆ THỐNG & CẤU HÌNH ---
-    const state = {
-      isPlaying: false,
-      isGameOver: false,
-      stereoMode: true,
-      showPiP: true,
-      ipd: 0.064,          // Khoảng cách giữa 2 mắt (mét ảo)
-      sensitivity: 1.4,    // Hệ số khuếch đại lực kéo tay
-      survivalTime: 0,
-      cameraActive: false,
-
-      // Trạng thái bàn tay từ MediaPipe
-      hand: {
-        detected: false,
-        isFist: false,
-        wasFist: false,
-        x: 0.5,            // Tọa độ chuẩn hóa [0..1]
-        y: 0.5,
-        prevX: 0.5,
-        prevY: 0.5,
-        fistHoldTime: 0    // Dùng để tự restart khi ở màn hình Game Over
-      },
-
-      // Vật lý người chơi (Gorilla Tag Momentum)
-      player: {
-        pos: new THREE.Vector3(0, 1.7, 0),
-        vel: new THREE.Vector3(0, 0, 0),
-        yaw: 0,            // Góc xoay trái/phải (radian)
-        pitch: 0,          // Góc ngẩng/cúi (radian)
-        targetYaw: 0,
-        targetPitch: 0,
-        radius: 0.8
-      },
-
-      // Trạng thái quái vật đuổi theo
-      monster: {
-        pos: new THREE.Vector3(0, 0, -24),
-        baseSpeed: 4.8,
-        currentSpeed: 4.8,
-        bobPhase: 0
-      }
-    };
-
-    // --- 2. KHỞI TẠO THREE.JS (TỐI ƯU LOW-POLY SIÊU MƯỢT) ---
-    const canvas = document.getElementById('game-canvas');
-    const renderer = new THREE.WebGLRenderer({
-      canvas: canvas,
-      antialias: false, // Tắt AA trên mobile VR để giữ vững 60 FPS
-      powerPreference: 'high-performance'
-    });
-    // Giới hạn pixelRatio <= 1.5 để tránh quá tải GPU trên màn hình 2K/4K điện thoại
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setScissorTest(true);
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x070b14);
-    scene.fog = new THREE.FogExp2(0x070b14, 0.028);
-
-    // Stereo Camera (Mắt Trái & Mắt Phải)
-    const stereoCamera = new THREE.StereoCamera();
-    stereoCamera.aspect = 0.5;
-    const mainCamera = new THREE.PerspectiveCamera(78, (window.innerWidth * 0.5) / window.innerHeight, 0.1, 120);
-
-    // Ánh sáng tối giản (không dùng ShadowMap để đảm bảo tốc độ khung hình cao nhất)
-    const hemiLight = new THREE.HemisphereLight(0x7dd3fc, 0x1e1b4b, 1.1);
-    scene.add(hemiLight);
-
-    const dirLight = new THREE.DirectionalLight(0x38bdf8, 0.8);
-    dirLight.position.set(15, 30, 10);
-    scene.add(dirLight);
-
-    // --- 3. XÂY DỰNG THẾ GIỚI 3D (ARENA ĐỀN CỔ LOW-POLY) ---
-    const ARENA_RADIUS = 48;
-    const obstacles = []; // Danh sách cột đá để va chạm
-
-    function buildWorld() {
-      // Mặt sàn lưới phát sáng giúp người chơi cảm nhận rõ tốc độ di chuyển
-      const floorGeo = new THREE.PlaneGeometry(120, 120, 24, 24);
-      const floorMat = new THREE.MeshLambertMaterial({
-        color: 0x0f172a,
-        wireframe: false
-      });
-      const floor = new THREE.Mesh(floorGeo, floorMat);
-      floor.rotation.x = -Math.PI / 2;
-      scene.add(floor);
-
-      const gridHelper = new THREE.GridHelper(110, 44, 0x0284c7, 0x1e293b);
-      gridHelper.position.y = 0.02;
-      scene.add(gridHelper);
-
-      // Vòng tường giới hạn đấu trường
-      const wallGeo = new THREE.CylinderGeometry(ARENA_RADIUS, ARENA_RADIUS, 8, 32, 1, true);
-      const wallMat = new THREE.MeshBasicMaterial({
-        color: 0x0ea5e9,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.25,
-        side: THREE.DoubleSide
-      });
-      const arenaWall = new THREE.Mesh(wallGeo, wallMat);
-      arenaWall.position.y = 4;
-      scene.add(arenaWall);
-
-      // Tạo các cột trụ cổ đại & cây phát sáng làm vật cản né quái vật
-      const pillarGeo = new THREE.CylinderGeometry(1.1, 1.4, 9, 7);
-      const pillarMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-      const crystalGeo = new THREE.OctahedronGeometry(0.65, 0);
-      const crystalMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-
-      const numPillars = 22;
-      for (let i = 0; i < numPillars; i++) {
-        const angle = (i / numPillars) * Math.PI * 2 + (i % 3) * 0.2;
-        const dist = 10 + ((i * 7) % 30);
-        const x = Math.cos(angle) * dist;
-        const z = Math.sin(angle) * dist;
-
-        const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-        pillar.position.set(x, 4.5, z);
-        scene.add(pillar);
-
-        // Tinh thể phát sáng trên đỉnh cột làm điểm định hướng
-        const crystal = new THREE.Mesh(crystalGeo, crystalMat);
-        crystal.position.set(x, 9.8, z);
-        scene.add(crystal);
-
-        obstacles.push({ x, z, radius: 1.45 });
-      }
+function detect(now){
+  if (!landmarker || video.readyState < 2) return;
+  if (now - lastDetect < 1000/CFG.detectFps || video.currentTime === lastVideoT) return;
+  lastDetect = now; lastVideoT = video.currentTime;
+  const res = landmarker.detectForVideo(video, now);
+  const lm = res.landmarks && res.landmarks[0];
+  if (!lm){ grabbing = false; prev = null; handVel.x = handVel.z = 0; return; }
+  lastHandSeen = now;
+  const fist = isFist(lm, grabbing);
+  const c = lm[9]; // gốc ngón giữa ~ tâm bàn tay
+  if (fist){
+    if (grabbing && prev){
+      const dt = Math.max((now - prevT)/1000, 0.016);
+      const dx = c.x - prev.x, dy = c.y - prev.y;
+      // Kéo sang phải (dx>0) => thế giới/người chơi đi sang trái. Kéo xuống (dy>0) => tiến tới.
+      handVel.x = Math.max(-CFG.maxSpeed, Math.min(CFG.maxSpeed, -dx * CFG.handGain / dt));
+      handVel.z = Math.max(-CFG.maxSpeed, Math.min(CFG.maxSpeed,  dy * CFG.handGain / dt));
     }
-    buildWorld();
+    prev = { x:c.x, y:c.y }; prevT = now;
+  } else { prev = null; handVel.x = handVel.z = 0; }
+  grabbing = fist;
+}
 
-    // --- 4. TẠO QUÁI VẬT ĐUỔI THEO (LOW-POLY STALKER) ---
-    const monsterGroup = new THREE.Group();
-    function buildMonster() {
-      // Thân quái vật hình khối gai góc màu đen tím
-      const bodyGeo = new THREE.ConeGeometry(1.3, 3.4, 6);
-      const bodyMat = new THREE.MeshLambertMaterial({ color: 0x18181b });
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.y = 1.9;
-      monsterGroup.add(body);
+/* ---------- Vòng lặp ---------- */
+const fwd = new THREE.Vector3(), rgt = new THREE.Vector3(), tmp = new THREE.Vector3();
+let last = performance.now();
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt = Math.min((now - last)/1000, 0.05); last = now;
+  updateLook();
+  if (started){
+    detect(now);
+    if (now - lastHandSeen > 200){ handVel.x = handVel.z = 0; grabbing = false; }
+    if (alive){
+      // hướng ngang theo ánh nhìn
+      fwd.set(0,0,-1).applyQuaternion(q); fwd.y = 0; if (fwd.lengthSq() < 1e-4) fwd.set(0,0,-1); fwd.normalize();
+      rgt.set(-fwd.z, 0, fwd.x);
+      tmp.set(0,0,0).addScaledVector(rgt, handVel.x).addScaledVector(fwd, handVel.z);
+      vel.lerp(tmp, 1 - Math.exp(-10*dt));
+      if (!grabbing) vel.multiplyScalar(Math.exp(-3*dt));
+      player.addScaledVector(vel, dt);
+      const r = Math.hypot(player.x, player.z); if (r > CFG.arena){ player.x *= CFG.arena/r; player.z *= CFG.arena/r; }
 
-      // Đầu & Sừng
-      const headGeo = new THREE.DodecahedronGeometry(0.85, 0);
-      const headMat = new THREE.MeshLambertMaterial({ color: 0x27272a });
-      const head = new THREE.Mesh(headGeo, headMat);
-      head.position.set(0, 3.5, 0.2);
-      monsterGroup.add(head);
-
-      // Cặp mắt đỏ phát sáng rực trong sương mù
-      const eyeGeo = new THREE.SphereGeometry(0.16, 6, 6);
-      const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff1e42 });
-      const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
-      leftEye.position.set(-0.32, 3.55, 0.88);
-      const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
-      rightEye.position.set(0.32, 3.55, 0.88);
-      monsterGroup.add(leftEye, rightEye);
-
-      // Hai cánh tay dài vươn về phía trước
-      const armGeo = new THREE.BoxGeometry(0.28, 2.2, 0.28);
-      const armMat = new THREE.MeshBasicMaterial({ color: 0x9f1239 });
-      const leftArm = new THREE.Mesh(armGeo, armMat);
-      leftArm.position.set(-1.15, 2.5, 0.6);
-      leftArm.rotation.x = Math.PI / 3;
-      const rightArm = new THREE.Mesh(armGeo, armMat);
-      rightArm.position.set(1.15, 2.5, 0.6);
-      rightArm.rotation.x = Math.PI / 3;
-      monsterGroup.add(leftArm, rightArm);
-
-      // Vòng hào quang đỏ dưới chân quái vật
-      const auraGeo = new THREE.RingGeometry(1.1, 1.5, 16);
-      const auraMat = new THREE.MeshBasicMaterial({
-        color: 0xef4444,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.65
-      });
-      const aura = new THREE.Mesh(auraGeo, auraMat);
-      aura.rotation.x = -Math.PI / 2;
-      aura.position.y = 0.05;
-      monsterGroup.add(aura);
-
-      scene.add(monsterGroup);
+      // quái vật đuổi theo
+      const el = (now - t0)/1000;
+      const sp = CFG.monsterStart + (CFG.monsterMax - CFG.monsterStart) * Math.min(el/CFG.monsterRamp, 1);
+      tmp.set(player.x - monster.position.x, 0, player.z - monster.position.z);
+      const d = tmp.length();
+      tmp.normalize();
+      monster.position.addScaledVector(tmp, sp*dt);
+      monster.rotation.y = Math.atan2(tmp.x, tmp.z);
+      monster.position.y = Math.abs(Math.sin(el*sp*1.6)) * 0.25;
+      arms.forEach((a,i) => a.rotation.x = Math.sin(el*sp*1.6 + i*Math.PI) * 0.7);
+      if (d < 6 && navigator.vibrate) navigator.vibrate(30);
+      if (d < CFG.catchDist){ alive = false; hud('BỊ BẮT!', `Sống sót ${el.toFixed(1)}s. Chạm màn hình để chơi lại`, 'msg'); if (navigator.vibrate) navigator.vibrate(300); }
+      else hud(`${el.toFixed(1)}s   |   quái cách ${d.toFixed(0)}m`, grabbing ? 'NẮM - đang kéo' : (now - lastHandSeen < 200 ? 'Tay mở' : 'Không thấy tay'), grabbing ? 'on' : '');
     }
-    buildMonster();
+  }
+  // Render stereo
+  const W = innerWidth, H = innerHeight, half = W/2;
+  cam.aspect = half/H; cam.updateProjectionMatrix();
+  renderer.setScissorTest(true);
+  rgt.set(1,0,0).applyQuaternion(q);
+  [-1,1].forEach(side => {
+    const x = side < 0 ? 0 : half;
+    renderer.setViewport(x,0,half,H); renderer.setScissor(x,0,half,H);
+    cam.position.copy(player).addScaledVector(rgt, side*CFG.ipd/2);
+    renderer.render(scene, cam);
+  });
+}
+addEventListener('resize', () => renderer.setSize(innerWidth, innerHeight));
+requestAnimationFrame(loop);
 
-    // --- 5. CON TRỎ BÀN TAY 3D TRƯỚC MẶT (PHẢN HỒI KHI ĐEO KÍNH VR) ---
-    // Giúp người chơi biết tay mình đang MỞ (Xanh) hay NẮM KÉO (Cam/Đỏ) mà không cần nhìn ra ngoài
-    const handCursorGeo = new THREE.IcosahedronGeometry(0.08, 1);
-    const handCursorMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      wireframe: true
-    });
-    const handCursorMesh = new THREE.Mesh(handCursorGeo, handCursorMat);
-    scene.add(handCursorMesh);
-
-    // --- 6. NHẬN DIỆN BÀN TAY VỚI MEDIAPIPE HANDS + CAMERA SAU ---
-    const videoEl = document.getElementById('rear-camera');
-    const pipLeft = document.getElementById('pip-left');
-    const pipRight = document.getElementById('pip-right');
-    const ctxLeft = pipLeft.getContext('2d');
-    const ctxRight = pipRight.getContext('2d');
-
-    let handsDetector = null;
-    let isProcessingFrame = false;
-
-    function initMediaPipe() {
-      handsDetector = new Hands({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
-      });
-
-      // Cấu hình Lite (modelComplexity: 0) để đạt tốc độ xử lý nhanh nhất trên điện thoại
-      handsDetector.setOptions({
-        maxNumHands: 1,
-        modelComplexity: 0,
-        minDetectionConfidence: 0.55,
-        minTrackingConfidence: 0.5
-      });
-
-      handsDetector.onResults(onHandResults);
+/* ---------- Khởi động ---------- */
+$('#go').addEventListener('click', async () => {
+  const btn = $('#go'), st = $('#status'); btn.disabled = true;
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission){
+      st.textContent = 'Xin quyền cảm biến...';
+      await DeviceOrientationEvent.requestPermission();
     }
-
-    // Thuật toán phát hiện NẮM TAY (Fist Detection) dựa trên khoảng cách đầu ngón tay tới cổ tay
-    function detectFist(landmarks) {
-      const wrist = landmarks[0];
-      const middleMcp = landmarks[9];
-      // Kích thước lòng bàn tay chuẩn hóa theo khoảng cách cổ tay -> khớp giữa
-      const palmSize = Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y) || 0.1;
-
-      // 4 đầu ngón tay: Trỏ (8), Giữa (12), Áp út (16), Út (20)
-      const fingerTips = [8, 12, 16, 20];
-      let curledCount = 0;
-
-      for (const tipIdx of fingerTips) {
-        const tip = landmarks[tipIdx];
-        const distToWrist = Math.hypot(tip.x - wrist.x, tip.y - wrist.y);
-        // Nếu đầu ngón tay gập sát về phía cổ tay (< 1.15 lần chiều dài lòng bàn tay)
-        if (distToWrist < palmSize * 1.18) {
-          curledCount++;
-        }
-      }
-      return curledCount >= 3;
-    }
-
-    function onHandResults(results) {
-      isProcessingFrame = false;
-
-      // Vẽ lên khung PiP nhỏ nếu đang bật
-      if (state.showPiP && state.isPlaying) {
-        ctxLeft.clearRect(0, 0, pipLeft.width, pipLeft.height);
-        ctxLeft.drawImage(results.image, 0, 0, pipLeft.width, pipLeft.height);
-      }
-
-      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-        const lm = results.multiHandLandmarks[0];
-        // Tâm bàn tay (khớp ngón giữa số 9)
-        const palm = lm[9];
-        const isFistNow = detectFist(lm);
-
-        state.hand.detected = true;
-        state.hand.wasFist = state.hand.isFist;
-        state.hand.isFist = isFistNow;
-
-        // Lọc nhiễu nhẹ (EMA smoothing) cho tọa độ tay
-        const smooth = 0.65;
-        const newX = state.hand.x * (1 - smooth) + palm.x * smooth;
-        const newY = state.hand.y * (1 - smooth) + palm.y * smooth;
-
-        // --- CƠ CHẾ DI CHUYỂN GORILLA TAG ---
-        // Khi đang nắm tay (Fist) và đã nắm từ frame trước -> tính độ dịch chuyển kéo
-        if (state.isPlaying && !state.isGameOver && state.hand.isFist && state.hand.wasFist) {
-          const dx = newX - state.hand.prevX; // Kéo sang phải: dx > 0
-          const dy = newY - state.hand.prevY; // Kéo xuống dưới: dy > 0
-
-          // Ánh xạ hướng kéo ngược lại như bám vào thế giới:
-          // - Kéo xuống (dy > 0) -> Tiến lên phía trước (forward > 0)
-          // - Kéo sang phải (dx > 0) -> Di chuyển sang trái (strafe < 0)
-          const forwardImpulse = dy * 48 * state.sensitivity;
-          const rightImpulse = -dx * 42 * state.sensitivity;
-
-          // Tính vector hướng nhìn ngang (Yaw) của người chơi
-          const forwardVec = new THREE.Vector3(-Math.sin(state.player.yaw), 0, -Math.cos(state.player.yaw));
-          const rightVec = new THREE.Vector3(Math.cos(state.player.yaw), 0, -Math.sin(state.player.yaw));
-
-          state.player.vel.addScaledVector(forwardVec, forwardImpulse);
-          state.player.vel.addScaledVector(rightVec, rightImpulse);
-        }
-
-        state.hand.prevX = newX;
-        state.hand.prevY = newY;
-        state.hand.x = newX;
-        state.hand.y = newY;
-
-        // Vẽ điểm khớp tay trên khung PiP
-        if (state.showPiP && state.isPlaying) {
-          ctxLeft.fillStyle = isFistNow ? '#f97316' : '#38bdf8';
-          for (let i = 0; i < lm.length; i += 4) {
-            ctxLeft.beginPath();
-            ctxLeft.arc(lm[i].x * pipLeft.width, lm[i].y * pipLeft.height, 4, 0, Math.PI * 2);
-            ctxLeft.fill();
-          }
-          // Nhân bản sang khung PiP mắt phải
-          ctxRight.clearRect(0, 0, pipRight.width, pipRight.height);
-          ctxRight.drawImage(pipLeft, 0, 0);
-        }
-      } else {
-        state.hand.detected = false;
-        state.hand.isFist = false;
-        state.hand.wasFist = false;
-      }
-
-      updateHandHUD();
-    }
-
-    // Vòng lặp gửi frame camera sang MediaPipe (tách biệt với vòng lặp render 60fps để không làm giật hình)
-    async function cameraTrackingLoop() {
-      if (state.cameraActive && handsDetector && videoEl.readyState >= 2 && !isProcessingFrame) {
-        isProcessingFrame = true;
-        try {
-          await handsDetector.send({ image: videoEl });
-        } catch (err) {
-          isProcessingFrame = false;
-        }
-      }
-      requestAnimationFrame(cameraTrackingLoop);
-    }
-
-    async function startRearCamera() {
-      const statusMsg = document.getElementById('status-msg');
-      statusMsg.classList.remove('hidden');
-      statusMsg.textContent = 'Đang khởi động Camera sau độ trễ thấp...';
-
-      try {
-        if (!handsDetector) initMediaPipe();
-
-        // Yêu cầu độ phân giải thấp (320x240) để đạt FPS cao nhất và độ trễ thấp nhất
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 320 },
-            height: { ideal: 240 },
-            frameRate: { ideal: 60 }
-          }
-        });
-
-        videoEl.srcObject = stream;
-        await videoEl.play();
-        state.cameraActive = true;
-        cameraTrackingLoop();
-        return true;
-      } catch (err) {
-        console.warn('Không mở được camera sau:', err);
-        statusMsg.textContent = 'Không thể truy cập Camera sau (cần HTTPS hoặc cấp quyền). Chuyển sang chế độ mô phỏng chạm/chuột.';
-        return false;
-      }
-    }
-
-    // --- 7. CẢM BIẾN CON QUAY HỒI CHUYỂN (GYROSCOPE) & ĐIỀU KHIỂN DỰ PHÒNG ---
-    let initialAlpha = null;
-
-    function handleDeviceOrientation(event) {
-      if (event.alpha === null || event.beta === null || event.gamma === null) return;
-
-      // Xử lý góc xoay khi điện thoại đặt nằm ngang (Landscape VR)
-      const degToRad = Math.PI / 180;
-      const alpha = event.alpha * degToRad;
-      const beta = event.beta * degToRad;
-      const gamma = event.gamma * degToRad;
-
-      if (initialAlpha === null) initialAlpha = alpha;
-
-      // Sử dụng Quaternion của Three.js để chuyển đổi góc thiết bị sang góc nhìn đầu chính xác
-      const euler = new THREE.Euler(beta, alpha - initialAlpha, -gamma, 'YXZ');
-      const q = new THREE.Quaternion().setFromEuler(euler);
-      // Bù trừ góc xoay ngang màn hình -90 độ quanh trục X & Z
-      const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
-      q.multiply(q1);
-
-      const targetEuler = new THREE.Euler().setFromQuaternion(q, 'YXZ');
-      state.player.targetYaw = targetEuler.y;
-      state.player.targetPitch = Math.max(-1.1, Math.min(1.1, targetEuler.x));
-    }
-
-    async function enableGyroscope() {
-      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        try {
-          const res = await DeviceOrientationEvent.requestPermission();
-          if (res === 'granted') {
-            window.addEventListener('deviceorientation', handleDeviceOrientation);
-          }
-        } catch (e) {
-          console.warn('Gyroscope permission denied:', e);
-        }
-      } else {
-        window.addEventListener('deviceorientation', handleDeviceOrientation);
-      }
-    }
-
-    // Chế độ dự phòng (Mouse/Touch drag) để test trên PC hoặc khi không dùng camera
-    let isPointerDown = false;
-    let lastPointerX = 0;
-    let lastPointerY = 0;
-
-    window.addEventListener('pointerdown', (e) => {
-      if (!state.isPlaying || state.isGameOver) return;
-      if (e.target.closest('button') || e.target.closest('#quick-settings')) return;
-      isPointerDown = true;
-      lastPointerX = e.clientX;
-      lastPointerY = e.clientY;
-      if (!state.cameraActive) {
-        state.hand.detected = true;
-        state.hand.isFist = true;
-      }
-    });
-
-    window.addEventListener('pointermove', (e) => {
-      if (!isPointerDown || !state.isPlaying || state.isGameOver) return;
-      const dx = (e.clientX - lastPointerX) / window.innerWidth;
-      const dy = (e.clientY - lastPointerY) / window.innerHeight;
-      lastPointerX = e.clientX;
-      lastPointerY = e.clientY;
-
-      if (!state.cameraActive) {
-        // Kéo xuống -> tiến lên; Kéo sang phải -> sang trái
-        const forwardVec = new THREE.Vector3(-Math.sin(state.player.yaw), 0, -Math.cos(state.player.yaw));
-        const rightVec = new THREE.Vector3(Math.cos(state.player.yaw), 0, -Math.sin(state.player.yaw));
-        state.player.vel.addScaledVector(forwardVec, dy * 38 * state.sensitivity);
-        state.player.vel.addScaledVector(rightVec, -dx * 38 * state.sensitivity);
-      } else {
-        // Nếu đang dùng camera nhưng muốn xoay góc nhìn bằng tay trên PC
-        state.player.targetYaw -= dx * 3.0;
-        state.player.targetPitch = Math.max(-1.0, Math.min(1.0, state.player.targetPitch - dy * 2.0));
-      }
-    });
-
-    window.addEventListener('pointerup', () => {
-      isPointerDown = false;
-      if (!state.cameraActive) {
-        state.hand.isFist = false;
-      }
-    });
-
-    // Hỗ trợ phím WASD / Mũi tên khi test nhanh trên máy tính
-    const keys = {};
-    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
-    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-
-    // --- 8. CẬP NHẬT VẬT LÝ, QUÁI VẬT & HUD ---
-    const badges = document.querySelectorAll('.hud-hand-badge');
-    const timeEls = document.querySelectorAll('.hud-time');
-    const distEls = document.querySelectorAll('.hud-dist');
-    const vignette = document.getElementById('danger-vignette');
-
-    function updateHandHUD() {
-      badges.forEach((el) => {
-        if (!state.hand.detected) {
-          el.textContent = 'NO HAND';
-          el.className = 'hud-hand-badge px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400';
-        } else if (state.hand.isFist) {
-          el.textContent = '✊ GRAB';
-          el.className = 'hud-hand-badge px-2 py-0.5 rounded-full bg-amber-500/30 border border-amber-400 text-[10px] text-amber-300 font-bold';
-        } else {
-          el.textContent = '🖐️ OPEN';
-          el.className = 'hud-hand-badge px-2 py-0.5 rounded-full bg-sky-500/20 text-[10px] text-sky-300';
-        }
-      });
-    }
-
-    function resetGame() {
-      state.isGameOver = false;
-      state.survivalTime = 0;
-      state.player.pos.set(0, 1.7, 0);
-      state.player.vel.set(0, 0, 0);
-      state.monster.pos.set(0, 0, -26);
-      state.monster.currentSpeed = state.monster.baseSpeed;
-      state.hand.fistHoldTime = 0;
-
-      document.getElementById('gameover-overlay').classList.add('hidden');
-      vignette.style.boxShadow = 'inset 0 0 0px rgba(239, 68, 68, 0)';
-    }
-
-    function triggerGameOver() {
-      state.isGameOver = true;
-      document.querySelectorAll('.final-time').forEach(el => {
-        el.textContent = state.survivalTime.toFixed(1);
-      });
-      document.getElementById('gameover-overlay').classList.remove('hidden');
-    }
-
-    function updateSimulation(dt) {
-      if (!state.isPlaying) return;
-
-      // Nếu đang ở màn hình Game Over, cho phép người chơi nắm chặt tay 2 giây để tự chơi lại mà không cần tháo kính
-      if (state.isGameOver) {
-        if (state.hand.isFist) {
-          state.hand.fistHoldTime += dt;
-          if (state.hand.fistHoldTime >= 1.8) {
-            resetGame();
-          }
-        } else {
-          state.hand.fistHoldTime = 0;
-        }
-        return;
-      }
-
-      state.survivalTime += dt;
-
-      // Điều khiển bàn phím dự phòng trên PC
-      const kbSpeed = 18 * dt;
-      if (keys['ArrowLeft'] || keys['KeyQ']) state.player.targetYaw += 2.2 * dt;
-      if (keys['ArrowRight'] || keys['KeyE']) state.player.targetYaw -= 2.2 * dt;
-      if (keys['KeyW']) {
-        state.player.vel.x -= Math.sin(state.player.yaw) * kbSpeed;
-        state.player.vel.z -= Math.cos(state.player.yaw) * kbSpeed;
-      }
-      if (keys['KeyS']) {
-        state.player.vel.x += Math.sin(state.player.yaw) * kbSpeed;
-        state.player.vel.z += Math.cos(state.player.yaw) * kbSpeed;
-      }
-
-      // Làm mượt góc xoay đầu
-      state.player.yaw += (state.player.targetYaw - state.player.yaw) * 0.25;
-      state.player.pitch += (state.player.targetPitch - state.player.pitch) * 0.25;
-
-      // Cập nhật vị trí người chơi theo vận tốc quán tính
-      state.player.pos.addScaledVector(state.player.vel, dt);
-
-      // Ma sát không khí/mặt đất (giảm tốc mượt sau mỗi cú kéo tay)
-      const damping = Math.pow(0.06, dt);
-      state.player.vel.multiplyScalar(damping);
-
-      // Giới hạn tốc độ tối đa để tránh văng khỏi bản đồ
-      const maxSpeed = 16;
-      if (state.player.vel.length() > maxSpeed) {
-        state.player.vel.setLength(maxSpeed);
-      }
-
-      // Hiệu ứng nhún bước chạy nhẹ khi di chuyển nhanh (tăng cảm giác thực tế Gorilla Tag)
-      const horizSpeed = Math.hypot(state.player.vel.x, state.player.vel.z);
-      const bobOffset = horizSpeed > 0.4 ? Math.abs(Math.sin(state.survivalTime * 11)) * 0.14 : 0;
-      state.player.pos.y = 1.7 + bobOffset;
-
-      // Va chạm với tường bao đấu trường
-      const distFromCenter = Math.hypot(state.player.pos.x, state.player.pos.z);
-      if (distFromCenter > ARENA_RADIUS - 1.5) {
-        const angle = Math.atan2(state.player.pos.z, state.player.pos.x);
-        state.player.pos.x = Math.cos(angle) * (ARENA_RADIUS - 1.5);
-        state.player.pos.z = Math.sin(angle) * (ARENA_RADIUS - 1.5);
-      }
-
-      // Va chạm với các cột trụ đá trong đấu trường
-      for (const obs of obstacles) {
-        const dx = state.player.pos.x - obs.x;
-        const dz = state.player.pos.z - obs.z;
-        const d = Math.hypot(dx, dz);
-        const minDist = state.player.radius + obs.radius;
-        if (d < minDist && d > 0.001) {
-          const push = (minDist - d) / d;
-          state.player.pos.x += dx * push;
-          state.player.pos.z += dz * push;
-        }
-      }
-
-      // Đồng bộ Camera chính
-      mainCamera.position.copy(state.player.pos);
-      mainCamera.rotation.order = 'YXZ';
-      mainCamera.rotation.y = state.player.yaw;
-      mainCamera.rotation.x = state.player.pitch;
-
-      // Cập nhật vị trí con trỏ bàn tay ảo 3D trước tầm mắt người chơi
-      const cursorForward = new THREE.Vector3(0, 0, -1.6).applyQuaternion(mainCamera.quaternion);
-      handCursorMesh.position.copy(mainCamera.position).add(cursorForward);
-      if (state.hand.detected) {
-        handCursorMesh.visible = true;
-        // Dịch chuyển nhẹ con trỏ 3D theo vị trí bàn tay thật trong camera
-        const offsetRight = new THREE.Vector3(1, 0, 0).applyQuaternion(mainCamera.quaternion);
-        const offsetUp = new THREE.Vector3(0, 1, 0).applyQuaternion(mainCamera.quaternion);
-        handCursorMesh.position.addScaledVector(offsetRight, (state.hand.x - 0.5) * 1.1);
-        handCursorMesh.position.addScaledVector(offsetUp, -(state.hand.y - 0.5) * 0.9);
-        handCursorMesh.material.color.setHex(state.hand.isFist ? 0xf97316 : 0x38bdf8);
-        handCursorMesh.scale.setScalar(state.hand.isFist ? 0.7 : 1.1);
-      } else {
-        handCursorMesh.visible = false;
-      }
-
-      // --- CẬP NHẬT AI QUÁI VẬT ĐUỔI THEO ---
-      // Quái vật tăng tốc dần theo thời gian sống sót
-      state.monster.currentSpeed = Math.min(9.5, state.monster.baseSpeed + state.survivalTime * 0.08);
-      const toPlayerX = state.player.pos.x - state.monster.pos.x;
-      const toPlayerZ = state.player.pos.z - state.monster.pos.z;
-      const monsterDist = Math.hypot(toPlayerX, toPlayerZ);
-
-      if (monsterDist > 0.1) {
-        state.monster.pos.x += (toPlayerX / monsterDist) * state.monster.currentSpeed * dt;
-        state.monster.pos.z += (toPlayerZ / monsterDist) * state.monster.currentSpeed * dt;
-      }
-
-      // Hoạt ảnh quái vật lao tới & xoay mặt về phía người chơi
-      state.monster.bobPhase += dt * 10;
-      monsterGroup.position.set(
-        state.monster.pos.x,
-        Math.abs(Math.sin(state.monster.bobPhase)) * 0.25,
-        state.monster.pos.z
-      );
-      monsterGroup.lookAt(state.player.pos.x, monsterGroup.position.y, state.player.pos.z);
-
-      // Hiệu ứng cảnh báo nguy hiểm khi quái vật ở khoảng cách < 14m
-      if (monsterDist < 14) {
-        const dangerRatio = Math.max(0, 1 - monsterDist / 14);
-        const blurPx = Math.round(dangerRatio * 75);
-        vignette.style.boxShadow = `inset 0 0 ${blurPx}px rgba(239, 68, 68, ${(dangerRatio * 0.75).toFixed(2)})`;
-      } else {
-        vignette.style.boxShadow = 'inset 0 0 0px rgba(239, 68, 68, 0)';
-      }
-
-      // Kiểm tra va chạm bắt được người chơi
-      if (monsterDist < 1.65) {
-        triggerGameOver();
-      }
-
-      // Cập nhật HUD
-      const tStr = state.survivalTime.toFixed(1);
-      const dStr = Math.max(0, monsterDist - 1.5).toFixed(1);
-      timeEls.forEach(el => { el.textContent = tStr; });
-      distEls.forEach(el => { el.textContent = dStr; });
-    }
-
-    // --- 9. VÒNG LẶP RENDER CHIA ĐÔI VR (STEREOSCOPIC) ---
-    let lastTime = performance.now();
-
-    function animate(now) {
-      requestAnimationFrame(animate);
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
-      lastTime = now;
-
-      updateSimulation(dt);
-
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-
-      if (state.stereoMode) {
-        // Cập nhật 2 camera mắt trái / phải theo IPD
-        stereoCamera.eyeSep = state.ipd;
-        mainCamera.aspect = (width * 0.5) / height;
-        mainCamera.updateProjectionMatrix();
-        stereoCamera.update(mainCamera);
-
-        // Render Mắt Trái (nửa trái màn hình)
-        renderer.setScissor(0, 0, width / 2, height);
-        renderer.setViewport(0, 0, width / 2, height);
-        renderer.render(scene, stereoCamera.cameraL);
-
-        // Render Mắt Phải (nửa phải màn hình)
-        renderer.setScissor(width / 2, 0, width / 2, height);
-        renderer.setViewport(width / 2, 0, width / 2, height);
-        renderer.render(scene, stereoCamera.cameraR);
-      } else {
-        // Chế độ 1 màn hình thường (nếu người chơi tắt chia đôi)
-        mainCamera.aspect = width / height;
-        mainCamera.updateProjectionMatrix();
-        renderer.setScissor(0, 0, width, height);
-        renderer.setViewport(0, 0, width, height);
-        renderer.render(scene, mainCamera);
-      }
-    }
-
-    // --- 10. SỰ KIỆN GIAO DIỆN & TOÀN MÀN HÌNH ---
-    async function enterGame(useCamera) {
-      // Thử bật Fullscreen & khóa xoay ngang màn hình
-      try {
-        if (document.documentElement.requestFullscreen) {
-          await document.documentElement.requestFullscreen();
-        }
-        if (screen.orientation && screen.orientation.lock) {
-          await screen.orientation.lock('landscape').catch(() => {});
-        }
-      } catch (e) {}
-
-      await enableGyroscope();
-
-      if (useCamera) {
-        await startRearCamera();
-      }
-
-      document.getElementById('start-overlay').classList.add('hidden');
-      document.getElementById('vr-hud').classList.remove('hidden');
-      updateLayoutVisibility();
-
-      state.isPlaying = true;
-      resetGame();
-    }
-
-    function updateLayoutVisibility() {
-      const divider = document.getElementById('vr-divider');
-      const hudLeft = document.getElementById('hud-left');
-      const hudRight = document.getElementById('hud-right');
-
-      if (state.stereoMode) {
-        divider.style.display = 'block';
-        hudLeft.className = 'absolute top-3 left-0 w-1/2 flex flex-col items-center';
-        hudRight.classList.remove('hidden');
-      } else {
-        divider.style.display = 'none';
-        hudLeft.className = 'absolute top-3 left-0 w-full flex flex-col items-center';
-        hudRight.classList.add('hidden');
-      }
-
-      if (state.showPiP && state.cameraActive) {
-        pipLeft.classList.remove('hidden');
-        if (state.stereoMode) {
-          pipLeft.style.left = 'calc(25% - 60px)';
-          pipRight.classList.remove('hidden');
-        } else {
-          pipLeft.style.left = '16px';
-          pipRight.classList.add('hidden');
-        }
-      } else {
-        pipLeft.classList.add('hidden');
-        pipRight.classList.add('hidden');
-      }
-    }
-
-    document.getElementById('btn-start-vr').addEventListener('click', () => enterGame(true));
-    document.getElementById('btn-start-sim').addEventListener('click', () => enterGame(false));
-
-    document.querySelectorAll('.btn-restart').forEach(btn => {
-      btn.addEventListener('click', resetGame);
-    });
-
-    // Bảng cài đặt nhanh
-    const settingsPanel = document.getElementById('quick-settings');
-    document.getElementById('btn-toggle-settings').addEventListener('click', () => {
-      settingsPanel.classList.toggle('hidden');
-    });
-    document.getElementById('btn-close-settings').addEventListener('click', () => {
-      settingsPanel.classList.add('hidden');
-    });
-
-    document.getElementById('ipd-slider').addEventListener('input', (e) => {
-      state.ipd = parseFloat(e.target.value);
-      document.getElementById('ipd-val').textContent = state.ipd.toFixed(3);
-    });
-
-    document.getElementById('sens-slider').addEventListener('input', (e) => {
-      state.sensitivity = parseFloat(e.target.value);
-      document.getElementById('sens-val').textContent = state.sensitivity.toFixed(1) + 'x';
-    });
-
-    document.getElementById('toggle-pip').addEventListener('change', (e) => {
-      state.showPiP = e.target.checked;
-      updateLayoutVisibility();
-    });
-
-    document.getElementById('toggle-stereo').addEventListener('change', (e) => {
-      state.stereoMode = e.target.checked;
-      updateLayoutVisibility();
-    });
-
-    window.addEventListener('resize', () => {
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-
-    // Khởi chạy vòng lặp đồ họa
-    window.onload = () => {
-      animate(performance.now());
-    };
-  </script>
+    st.textContent = 'Mở camera sau...';
+    video = document.createElement('video'); video.playsInline = true; video.muted = true;
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:{ideal:'environment'}, width:{ideal:320}, height:{ideal:240}, frameRate:{ideal:30} } });
+    await video.play();
+    st.textContent = 'Tải mô hình nhận diện tay...';
+    const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const opts = d => ({ baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate:d }, runningMode:'VIDEO', numHands:1, minHandDetectionConfidence:0.5, minTrackingConfidence:0.5 });
+    try { landmarker = await HandLandmarker.createFromOptions(fs, opts('GPU')); }
+    catch { landmarker = await HandLandmarker.createFromOptions(fs, opts('CPU')); }
+    try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
+    try { await navigator.wakeLock.request('screen'); } catch {}
+    $('#start').style.display = 'none'; $('#hud').style.display = 'block'; $('#divider').style.display = 'block';
+    alpha0 = null; started = true; reset();
+  } catch (err) {
+    st.style.color = '#ff8a7a'; st.textContent = 'Lỗi: ' + (err.message || err) + ' (cần HTTPS và cho phép camera)'; btn.disabled = false;
+  }
+});
+</script>
 </body>
 </html>
